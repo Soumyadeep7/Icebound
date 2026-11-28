@@ -155,8 +155,17 @@ api.post('/share', async (c) => {
     const comment = await reddit.submitComment({ id: postId, text, runAs: 'USER' });
     return c.json<ShareResponse>({ type: 'share', commentId: comment.id });
   } catch (e) {
-    console.error('share failed', e);
-    return c.json(err('Could not post your comment'), 500);
+    // Posting as the user can fail (permission not granted yet, user settings, playtest limits).
+    // Fall back to the app account and credit the player by name.
+    console.error('share as user failed, falling back to app account', e);
+    try {
+      const username = (await reddit.getCurrentUsername()) ?? 'a player';
+      const comment = await reddit.submitComment({ id: postId, text: `u/${username} solved it!\n\n${text}`, runAs: 'APP' });
+      return c.json<ShareResponse>({ type: 'share', commentId: comment.id });
+    } catch (e2) {
+      console.error('share failed', e2);
+      return c.json(err('Could not post your comment'), 500);
+    }
   }
 });
 
