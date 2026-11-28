@@ -1,6 +1,6 @@
 {
   "private": true,
-  "name": "icebound",
+  "name": "icebound-puzzle",
   "version": "0.0.0",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -45,5 +45,5 @@
     "typescript-eslint": "8.72.2",
     "vite": "8.3.7"
   },
-  "description": "Icebound \u2014 a daily ice-sliding puzzle for Reddit, built on Devvit Web"
+  "description": "Icebound — a daily ice-sliding puzzle for Reddit, built on Devvit Web"
 }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "icebound",
+  "name": "icebound-puzzle",
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -19,7 +19,10 @@
   },
   "permissions": {
     "redis": true,
-    "reddit": { "enable": true, "scope": "user" }
+    "reddit": {
+      "enable": true,
+      "scope": "user"
+    }
   },
   "menu": {
     "items": [
@@ -46,5 +49,8 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build"
+  },
+  "dev": {
+    "subreddit": "icebound_puzzle_dev"
   }
 }
