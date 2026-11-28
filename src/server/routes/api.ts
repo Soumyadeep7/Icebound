@@ -14,7 +14,7 @@ import type {
   UserStats,
 } from '../../shared/api';
 import {
-  ARROW,
+  compressArrows,
   dailyLevel,
   prevDateKey,
   puzzleNumber,
@@ -23,7 +23,6 @@ import {
   todayKey,
   validateShape,
   verifyMoves,
-  type Dir,
 } from '../../shared/puzzle';
 import { createCommunityPost } from '../core/post';
 
@@ -149,8 +148,8 @@ api.post('/share', async (c) => {
 
   const stars = '⭐'.repeat(starsFor(count, puzzle.par));
   const label = puzzle.kind === 'daily' ? `Icebound #${puzzle.number}` : `“${puzzle.title}”`;
-  const arrows = [...moves].map((m) => ARROW[m as Dir]).join('');
-  const text = `🧊 ${label} — ${count} moves (par ${puzzle.par}) ${stars}\n\n>!${arrows}!<`;
+  const arrows = compressArrows(moves);
+  const text = `🧊 ${label} — ${count} steps (par ${puzzle.par}) ${stars}\n\n>!${arrows}!<`;
 
   try {
     const comment = await reddit.submitComment({ id: postId, text, runAs: 'USER' });
@@ -173,7 +172,7 @@ api.post('/create-level', async (c) => {
   if (!shape.ok) return c.json(err(shape.error), 400);
   const sol = solve(level);
   if (!sol) return c.json(err('Level has no solution'), 400);
-  if (sol.par < 3) return c.json(err('Too easy — make the shortest solution at least 3 moves'), 400);
+  if (sol.par < 6) return c.json(err('Too easy: make the shortest route at least 6 steps'), 400);
 
   // Light rate limit: 5 levels per user per day.
   const rlKey = `rl:create:${username}:${todayKey()}`;

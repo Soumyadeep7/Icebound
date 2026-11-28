@@ -4,7 +4,7 @@ import { StrictMode, useCallback, useEffect, useState, type ReactNode } from 're
 import { createRoot } from 'react-dom/client';
 import { showToast } from '@devvit/web/client';
 import type { InitResponse, ShareResponse, SolveResponse } from '../shared/api';
-import { ARROW, starsFor, type Dir } from '../shared/puzzle';
+import { ARROW, compressArrows, starsFor, type Dir } from '../shared/puzzle';
 import { Board } from './components/Board';
 import { Editor } from './components/Editor';
 import { useGame } from './hooks/useGame';
@@ -85,7 +85,7 @@ export const App = () => {
     if (!result || !data) return;
     const p = data.puzzle;
     const label = p.kind === 'daily' ? `Icebound #${p.number}` : `Icebound “${p.title}”`;
-    const text = `🧊 ${label} — ${result.moves} moves (par ${p.par}) ${'⭐'.repeat(starsFor(result.moves, p.par))}`;
+    const text = `🧊 ${label} — ${result.moves} steps (par ${p.par}) ${'⭐'.repeat(starsFor(result.moves, p.par))}`;
     try {
       await navigator.clipboard.writeText(text);
       showToast('Copied!');
@@ -159,15 +159,24 @@ export const App = () => {
             <Board
               level={p.level}
               puck={game.pos}
-              slideMs={game.slideMs}
+              animMs={game.animMs}
               solved={game.solved}
               onSwipe={game.move}
+              onCellClick={game.moveTo}
+              bump={game.bump}
               trail={game.history}
             />
           </div>
 
-          <DPad onMove={game.move} onUndo={game.undo} onReset={game.reset} />
-          <p className="text-[11px] text-sky-200/70">Swipe the board, tap arrows, or use arrow keys / WASD</p>
+          <DPad onMove={game.move} onUndo={game.undo} onReset={game.reset} hint={game.hint} />
+          <button
+            onClick={game.showHint}
+            className="rounded-full bg-amber-300/15 px-4 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-300/25"
+          >
+            💡 {game.hint ? `Try ${ARROW[game.hint]}` : 'Hint'}
+            {game.hintsUsed > 0 && <span className="ml-1 text-amber-200/60">({game.hintsUsed} used)</span>}
+          </button>
+          <p className="text-[11px] text-sky-200/70">Tap a highlighted cell to walk there, or step with the arrows.</p>
         </section>
       )}
 
@@ -211,13 +220,14 @@ export const App = () => {
         <Modal>
           <p className="text-4xl">{'⭐'.repeat(starsFor(result.moves, p.par))}</p>
           <h2 className="mt-1 text-2xl font-black text-slate-900">
-            {result.moves <= p.par ? (result.moves < p.par ? 'Under par?!' : 'Perfect slide!') : 'Home safe!'}
+            {result.moves <= p.par ? (result.moves < p.par ? 'Under par?!' : 'Perfect route!') : 'Home safe!'}
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            {result.moves} moves · par {p.par}
+            {result.moves} steps · par {p.par}
             {result.myRank ? ` · #${result.myRank} of ${result.solvers}` : ''}
           </p>
-          <p className="mt-2 break-all text-lg leading-tight">{[...result.path].map((m) => ARROW[m as Dir]).join('')}</p>
+          <p className="mt-2 break-all text-lg leading-tight">{compressArrows(result.path)}</p>
+          {game.hintsUsed > 0 && <p className="mt-1 text-xs text-slate-500">💡 {game.hintsUsed} hint{game.hintsUsed > 1 ? 's' : ''} used</p>}
           {p.kind === 'daily' && result.stats.streak > 0 && (
             <p className="mt-2 text-sm font-semibold text-orange-600">🔥 {result.stats.streak}-day streak</p>
           )}
@@ -248,9 +258,10 @@ export const App = () => {
         <Modal>
           <h2 className="text-xl font-black text-slate-900">How to play</h2>
           <ul className="mt-3 space-y-2 text-left text-sm text-slate-700">
-            <li>🟠 Your puck slides on ice until it hits a <b>rock</b> or the edge.</li>
-            <li>❄️ <b>Snow</b> stops the puck right on it.</li>
-            <li>🎯 Come to rest <b>on the goal</b> to win. Sliding over it doesn't count.</li>
+            <li>🟠 Move the puck <b>one cell at a time</b> with the arrows, a swipe, or the keyboard.</li>
+            <li>👆 Or <b>tap a highlighted cell</b> in the same row or column to walk straight there.</li>
+            <li>🪨 <b>Rocks</b> block the way. Find the shortest route to the 🎯 goal.</li>
+            <li>💡 Stuck? Tap <b>Hint</b> to see the next best move from where you are.</li>
             <li>⭐ Match par for 3 stars. A new puzzle drops every day at 00:00 UTC.</li>
             <li>🛠️ Build your own level in <b>Create</b>. It gets its own post.</li>
           </ul>
@@ -258,7 +269,7 @@ export const App = () => {
             onClick={() => (markHelp(), setShowHelp(false))}
             className="mt-4 w-full rounded-full bg-[#d93900] py-2.5 font-bold text-white hover:bg-[#c23300]"
           >
-            Let's slide
+            Let's go
           </button>
         </Modal>
       )}
@@ -287,21 +298,33 @@ const Modal = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
-const DPad = ({ onMove, onUndo, onReset }: { onMove: (d: Dir) => void; onUndo: () => void; onReset: () => void }) => {
-  const btn = 'h-12 w-12 rounded-2xl bg-white/15 text-xl text-white active:scale-95 active:bg-white/30 transition';
+const DPad = ({
+  onMove,
+  onUndo,
+  onReset,
+  hint,
+}: {
+  onMove: (d: Dir) => void;
+  onUndo: () => void;
+  onReset: () => void;
+  hint: Dir | null;
+}) => {
+  const base = 'h-12 w-12 rounded-2xl text-xl active:scale-95 transition';
+  const cls = (d: Dir) =>
+    `${base} ${hint === d ? 'bg-amber-400 text-slate-900 ring-4 ring-amber-200/60 animate-pulse' : 'bg-white/15 text-white active:bg-white/30'}`;
   const small = 'h-10 rounded-full bg-white/10 px-4 text-xs font-semibold text-sky-100 hover:bg-white/20';
   return (
     <div className="flex items-center gap-4">
       <button className={small} onClick={onUndo}>↶ Undo</button>
       <div className="grid grid-cols-3 gap-1">
         <span />
-        <button aria-label="Up" className={btn} onClick={() => onMove('U')}>▲</button>
+        <button aria-label="Up" className={cls('U')} onClick={() => onMove('U')}>▲</button>
         <span />
-        <button aria-label="Left" className={btn} onClick={() => onMove('L')}>◀</button>
+        <button aria-label="Left" className={cls('L')} onClick={() => onMove('L')}>◀</button>
         <span />
-        <button aria-label="Right" className={btn} onClick={() => onMove('R')}>▶</button>
+        <button aria-label="Right" className={cls('R')} onClick={() => onMove('R')}>▶</button>
         <span />
-        <button aria-label="Down" className={btn} onClick={() => onMove('D')}>▼</button>
+        <button aria-label="Down" className={cls('D')} onClick={() => onMove('D')}>▼</button>
         <span />
       </div>
       <button className={small} onClick={onReset}>⟲ Reset</button>

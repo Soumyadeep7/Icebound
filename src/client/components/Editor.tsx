@@ -1,13 +1,12 @@
 import { useMemo, useState } from 'react';
 import { navigateTo, showToast } from '@devvit/web/client';
 import type { CreateLevelResponse } from '../../shared/api';
-import { findCell, slide, solve, validateShape, type Cell, type Dir, type Level, type Pos } from '../../shared/puzzle';
+import { findCell, generateLevel, solve, step, validateShape, type Cell, type Difficulty, type Dir, type Level, type Pos } from '../../shared/puzzle';
 import { postJson } from '../lib/api';
 import { Board } from './Board';
 
 const TOOLS: { cell: Cell; label: string; swatch: string }[] = [
   { cell: '#', label: 'Rock', swatch: 'bg-slate-700' },
-  { cell: '*', label: 'Snow', swatch: 'bg-white ring-1 ring-slate-300' },
   { cell: '.', label: 'Ice', swatch: 'bg-sky-100 ring-1 ring-sky-300' },
   { cell: 'S', label: 'Start', swatch: 'bg-[#d93900] rounded-full' },
   { cell: 'G', label: 'Goal', swatch: 'border-2 border-dashed border-orange-500 rounded-full' },
@@ -23,6 +22,7 @@ const blank = (n: number): Level => {
 export const Editor = () => {
   const [size, setSize] = useState(7);
   const [level, setLevel] = useState<Level>(() => blank(7));
+  const [tipSeen, setTipSeen] = useState(false);
   const [tool, setTool] = useState<Cell>('#');
   const [title, setTitle] = useState('');
   const [showSol, setShowSol] = useState(false);
@@ -36,14 +36,25 @@ export const Editor = () => {
       const cells = [...lv.cells];
       const i = y * lv.w + x;
       if (tool === 'S' || tool === 'G') {
+        if (cells[i] === tool) return lv;
         const old = cells.indexOf(tool);
-        if (old >= 0) cells[old] = '.';
+        const other = tool === 'S' ? 'G' : 'S';
+        // Dropping start on the goal (or vice versa) swaps them instead of deleting one.
+        if (old >= 0) cells[old] = cells[i] === other ? other : '.';
       } else if (cells[i] === 'S' || cells[i] === 'G') {
         return lv; // don't erase start/goal with a terrain brush
       }
       cells[i] = tool;
       return { ...lv, cells: cells.join('') };
     });
+  };
+
+  const randomize = () => {
+    const pick: Difficulty = size <= 7 ? 'easy' : size === 8 ? 'medium' : 'hard';
+    const lv = generateLevel(`edit:${Date.now()}:${Math.random()}`, pick);
+    setSize(lv.w);
+    setLevel({ w: lv.w, h: lv.h, cells: lv.cells });
+    setShowSol(false);
   };
 
   const resize = (n: number) => {
@@ -67,9 +78,12 @@ export const Editor = () => {
   const status = !shape.ok
     ? { tone: 'text-amber-300', text: shape.error }
     : !sol
-      ? { tone: 'text-rose-300', text: 'No solution yet — the puck can never stop on the goal' }
-      : sol.par < 3
-        ? { tone: 'text-amber-300', text: `Solvable in ${sol.par} — needs at least 3 moves` }
+      ? {
+          tone: 'text-rose-300',
+          text: 'No route yet: rocks block every path from the start to the goal. Remove a rock to open a way.',
+        }
+      : sol.par < 6
+        ? { tone: 'text-amber-300', text: `Solvable in ${sol.par} — needs at least 6 steps` }
         : { tone: 'text-emerald-300', text: `Solvable · par ${sol.par}` };
 
   const canPublish = shape.ok && !!sol && sol.par >= 3 && title.trim().length >= 3 && !publishing;
@@ -89,11 +103,23 @@ export const Editor = () => {
         ))}
       </div>
 
+      {!tipSeen && (
+        <div className="flex w-full max-w-[380px] items-start gap-2 rounded-xl bg-white/10 p-3 text-xs text-sky-100">
+          <p className="flex-1">
+            Pick a brush, then tap cells. Build a maze of rocks so the shortest route from start to goal winds
+            around. Not sure where to start? Hit <b>🎲 Random</b> and tweak it.
+          </p>
+          <button className="text-sky-300" onClick={() => setTipSeen(true)} aria-label="Dismiss tip">
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="w-full max-w-[380px]">
         <Board level={level} onCellPointer={(x, y) => paint(x, y)} trail={showSol && sol ? replayTrail(level, sol.path) : []} />
       </div>
 
-      <p className={`text-sm font-medium ${status.tone}`}>{status.text}</p>
+      <p className={`max-w-[380px] text-center text-sm font-medium ${status.tone}`}>{status.text}</p>
 
       <div className="flex items-center gap-2 text-xs text-sky-200">
         <label className="flex items-center gap-1">
@@ -103,7 +129,7 @@ export const Editor = () => {
             onChange={(e) => resize(Number(e.target.value))}
             className="rounded bg-white/10 px-1.5 py-1 text-white"
           >
-            {[6, 7, 8, 9].map((n) => (
+            {[7, 8, 9].map((n) => (
               <option key={n} value={n} className="text-slate-900">
                 {n}×{n}
               </option>
@@ -113,12 +139,15 @@ export const Editor = () => {
         <button className="rounded bg-white/10 px-2 py-1 hover:bg-white/20" onClick={() => setLevel(blank(size))}>
           Clear
         </button>
+        <button className="rounded bg-white/10 px-2 py-1 hover:bg-white/20" onClick={randomize}>
+          🎲 Random
+        </button>
         <button
           className="rounded bg-white/10 px-2 py-1 hover:bg-white/20 disabled:opacity-40"
           disabled={!sol}
           onClick={() => setShowSol((s) => !s)}
         >
-          {showSol ? 'Hide' : 'Show'} solution
+          {showSol ? 'Hide' : 'Show'} route
         </button>
       </div>
 
@@ -151,7 +180,7 @@ const replayTrail = (lv: Level, path: Dir[]): Pos[] => {
   if (!p) return [];
   const out: Pos[] = [];
   for (const d of path) {
-    p = slide(lv, p, d);
+    p = step(lv, p, d);
     out.push(p);
   }
   return out;

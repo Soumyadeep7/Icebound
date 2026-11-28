@@ -21,7 +21,7 @@ export const createDailyPost = async (dateKey: string = todayKey()) => {
   };
   const post = await reddit.submitCustomPost({
     subredditName: subreddit(),
-    title: `🧊 Icebound #${number} — slide the puck home in ${lv.par} moves`,
+    title: `🧊 Icebound #${number} — find the route home in ${lv.par} steps`,
     postData,
     textFallback: { text: `Icebound daily puzzle #${number}. Open on new Reddit or the app to play.` },
   });

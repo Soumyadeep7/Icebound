@@ -28,7 +28,7 @@ export const Splash = () => {
       <div className="flex flex-col items-start gap-2">
         <h1 className="text-3xl font-black tracking-tight text-white">🧊 Icebound</h1>
         <p className="text-sm font-semibold text-sky-200">{heading}</p>
-        {puzzle && <p className="text-sm text-sky-100">Par {puzzle.par}: can you slide home in that many?</p>}
+        {puzzle && <p className="text-sm text-sky-100">Par {puzzle.par}: can you find the shortest route?</p>}
         <button
           className="mt-1 rounded-full bg-[#d93900] px-6 py-2.5 font-bold text-white shadow-lg transition hover:bg-[#c23300]"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}

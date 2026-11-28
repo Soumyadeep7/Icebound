@@ -1,9 +1,11 @@
 // Icebound puzzle engine — shared by client (play + editor) and server (generation + anti-cheat).
 //
 // Rules:
-//   The puck slides in a direction until the next cell is a rock or the edge.
-//   Snow ('*') stops the puck ON that cell.
-//   You win when the puck comes to rest on the goal. Sliding over the goal doesn't count.
+//   The puck moves one cell at a time (up/down/left/right). Rocks and the edge block it.
+//   Clicking a cell in the same row or column moves the puck straight there, one step per cell,
+//   as long as no rock is in the way.
+//   Reach the goal in as few steps as possible. Par is the shortest path.
+//   ('*' snow is kept for old levels and behaves like open ground.)
 
 export type Cell = '.' | '#' | '*' | 'S' | 'G';
 export type Dir = 'U' | 'D' | 'L' | 'R';
@@ -41,20 +43,35 @@ export const findCell = (lv: Level, target: Cell): Pos | undefined => {
   return { x: i % lv.w, y: Math.floor(i / lv.w) };
 };
 
-/** Slide from `from` in `dir`. Returns the resting position (may equal `from` if blocked). */
-export const slide = (lv: Level, from: Pos, dir: Dir): Pos => {
+/** One step from `from` in `dir`. Returns `from` unchanged if blocked by a rock or the edge. */
+export const step = (lv: Level, from: Pos, dir: Dir): Pos => {
   const d = DELTA[dir];
-  let { x, y } = from;
-  for (;;) {
-    const nx = x + d.x;
-    const ny = y + d.y;
-    const next = cellAt(lv, nx, ny);
-    if (next === undefined || next === '#') break;
-    x = nx;
-    y = ny;
-    if (next === '*') break;
+  const nx = from.x + d.x;
+  const ny = from.y + d.y;
+  const next = cellAt(lv, nx, ny);
+  if (next === undefined || next === '#') return from;
+  return { x: nx, y: ny };
+};
+
+/**
+ * Straight-line path from `from` to `to` if they share a row or column and nothing blocks it.
+ * Returns the list of single-step directions, or undefined.
+ */
+export const linePath = (lv: Level, from: Pos, to: Pos): Dir[] | undefined => {
+  if (from.x === to.x && from.y === to.y) return undefined;
+  let dir: Dir;
+  if (from.x === to.x) dir = to.y > from.y ? 'D' : 'U';
+  else if (from.y === to.y) dir = to.x > from.x ? 'R' : 'L';
+  else return undefined;
+  const path: Dir[] = [];
+  let p = from;
+  while (p.x !== to.x || p.y !== to.y) {
+    const n = step(lv, p, dir);
+    if (n.x === p.x && n.y === p.y) return undefined;
+    path.push(dir);
+    p = n;
   }
-  return { x, y };
+  return path;
 };
 
 export type ValidationResult =
@@ -104,7 +121,7 @@ export const solve = (lv: Level): Solution | undefined => {
       return { par: path.length, path };
     }
     for (const dir of DIRS) {
-      const nxt = slide(lv, cur, dir);
+      const nxt = step(lv, cur, dir);
       const nk = key(nxt);
       if (seen.has(nk)) continue;
       seen.add(nk);
@@ -115,15 +132,27 @@ export const solve = (lv: Level): Solution | undefined => {
   return undefined;
 };
 
+/** Shortest solution starting from an arbitrary resting position (used for hints). */
+export const solveFrom = (lv: Level, from: Pos): Solution | undefined => {
+  const si = lv.cells.indexOf('S');
+  if (si < 0) return undefined;
+  const cells = [...lv.cells];
+  cells[si] = '.';
+  const fi = from.y * lv.w + from.x;
+  if (cells[fi] === 'G') return { par: 0, path: [] };
+  cells[fi] = 'S';
+  return solve({ ...lv, cells: cells.join('') });
+};
+
 /** Replays a move string. Returns move count if it ends on the goal, else undefined. */
 export const verifyMoves = (lv: Level, moves: string): number | undefined => {
   const v = validateShape(lv);
   if (!v.ok) return undefined;
-  if (moves.length === 0 || moves.length > 200 || !/^[UDLR]+$/.test(moves)) return undefined;
+  if (moves.length === 0 || moves.length > 400 || !/^[UDLR]+$/.test(moves)) return undefined;
   let p = v.start;
   for (const m of moves) {
     if (m !== 'U' && m !== 'D' && m !== 'L' && m !== 'R') return undefined;
-    p = slide(lv, p, m);
+    p = step(lv, p, m);
   }
   return p.x === v.goal.x && p.y === v.goal.y ? moves.length : undefined;
 };
@@ -152,10 +181,10 @@ const mulberry32 = (seed: number) => {
 
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
-const DIFFICULTY: Record<Difficulty, { size: number; minPar: number; maxPar: number }> = {
-  easy: { size: 7, minPar: 5, maxPar: 7 },
-  medium: { size: 8, minPar: 7, maxPar: 10 },
-  hard: { size: 9, minPar: 10, maxPar: 16 },
+const DIFFICULTY: Record<Difficulty, { size: number; rocks: number; minPar: number; maxPar: number }> = {
+  easy: { size: 7, rocks: 0.3, minPar: 10, maxPar: 14 },
+  medium: { size: 8, rocks: 0.33, minPar: 14, maxPar: 20 },
+  hard: { size: 9, rocks: 0.36, minPar: 18, maxPar: 28 },
 };
 
 /** Mon/Tue easy, Wed/Thu/Fri medium, weekend hard (UTC). */
@@ -167,27 +196,24 @@ export const difficultyFor = (dateKey: string): Difficulty => {
 };
 
 /**
- * Generates a level from a seed string. The goal is placed on a reachable resting cell
- * whose shortest solution length falls inside the difficulty's par range.
+ * Generates a maze-like level from a seed string. The goal goes on a reachable cell whose shortest
+ * path falls inside the difficulty's par range, preferring cells where the path has to wind
+ * (path length much longer than straight-line distance).
  */
 export const generateLevel = (seed: string, difficulty: Difficulty): Level & { par: number } => {
   const cfg = DIFFICULTY[difficulty];
   const rand = mulberry32(hashString(seed));
   const n = cfg.size;
-  let best: (Level & { par: number }) | undefined;
+  let best: (Level & { par: number; score: number }) | undefined;
 
-  for (let attempt = 0; attempt < 400; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     const grid: Cell[] = [];
-    for (let i = 0; i < n * n; i++) {
-      const r = rand();
-      grid.push(r < 0.16 ? '#' : r < 0.2 ? '*' : '.');
-    }
+    for (let i = 0; i < n * n; i++) grid.push(rand() < cfg.rocks ? '#' : '.');
     const si = Math.floor(rand() * n * n);
     grid[si] = 'S';
     const lv: Level = { w: n, h: n, cells: grid.join('') };
     const start = { x: si % n, y: Math.floor(si / n) };
 
-    // BFS distances to every resting cell.
     const dist = new Map<number, number>([[si, 0]]);
     const queue: Pos[] = [start];
     while (queue.length) {
@@ -195,7 +221,7 @@ export const generateLevel = (seed: string, difficulty: Difficulty): Level & { p
       if (!cur) break;
       const d = dist.get(cur.y * n + cur.x) ?? 0;
       for (const dir of DIRS) {
-        const nx = slide(lv, cur, dir);
+        const nx = step(lv, cur, dir);
         const k = nx.y * n + nx.x;
         if (!dist.has(k)) {
           dist.set(k, d + 1);
@@ -204,36 +230,32 @@ export const generateLevel = (seed: string, difficulty: Difficulty): Level & { p
       }
     }
 
-    const candidates = [...dist.entries()].filter(
-      ([k, d]) => d >= cfg.minPar && d <= cfg.maxPar && grid[k] === '.'
-    );
-    if (candidates.length === 0) {
-      const far = [...dist.entries()].filter(([k]) => grid[k] === '.').sort((a, b) => b[1] - a[1])[0];
-      if (far && (!best || far[1] > best.par)) {
+    for (const [k, d] of dist) {
+      if (grid[k] !== '.') continue;
+      const x = k % n;
+      const y = Math.floor(k / n);
+      const manhattan = Math.abs(x - start.x) + Math.abs(y - start.y);
+      const inRange = d >= cfg.minPar && d <= cfg.maxPar;
+      // Score: in-range first, then how much the route winds.
+      const score = (inRange ? 1000 : -Math.abs(d - cfg.minPar) * 10) + (d - manhattan);
+      if (!best || score > best.score) {
         const g = [...grid];
-        g[far[0]] = 'G';
-        const cand = { w: n, h: n, cells: g.join('') };
-        const sol = solve(cand);
-        if (sol) best = { ...cand, par: sol.par };
+        g[k] = 'G';
+        best = { w: n, h: n, cells: g.join(''), par: d, score };
       }
-      continue;
     }
-    candidates.sort((a, b) => b[1] - a[1]);
-    const pick = candidates[Math.floor(rand() * Math.min(3, candidates.length))];
-    if (!pick) continue;
-    grid[pick[0]] = 'G';
-    const out: Level = { w: n, h: n, cells: grid.join('') };
-    // Placing G can't change slides ('.' -> 'G' are both passable, non-stopping), but verify anyway.
-    const sol = solve(out);
-    if (sol && sol.par >= cfg.minPar) return { ...out, par: sol.par };
+    if (best && best.score >= 1000 + 6) break;
   }
 
-  if (best) return best;
-  // Extremely unlikely fallback: a fixed hand-made level.
+  if (best) {
+    const out = { w: best.w, h: best.h, cells: best.cells };
+    const sol = solve(out);
+    if (sol) return { ...out, par: sol.par };
+  }
   const fallback: Level = {
     w: 7,
     h: 7,
-    cells: 'S.....#' + '..#....' + '.....#.' + '#......' + '...#...' + '.#....G' + '....#..',
+    cells: 'S.#....' + '.##.##.' + '...#...' + '##.#.#.' + '...#.#.' + '.###.#.' + '.....#G',
   };
   return { ...fallback, par: solve(fallback)?.par ?? 0 };
 };
@@ -251,4 +273,19 @@ export const prevDateKey = (dateKey: string): string =>
 export const dailyLevel = (dateKey: string) => generateLevel(`icebound:${dateKey}`, difficultyFor(dateKey));
 
 export const starsFor = (moves: number, par: number): 1 | 2 | 3 =>
-  moves <= par ? 3 : moves <= par + 2 ? 2 : 1;
+  moves <= par ? 3 : moves <= par + 4 ? 2 : 1;
+
+/** "RRRDDL" -> "➡️3 ⬇️2 ⬅️" for compact sharing. */
+export const compressArrows = (moves: string): string => {
+  const out: string[] = [];
+  let i = 0;
+  while (i < moves.length) {
+    const c = moves[i] as Dir;
+    let j = i;
+    while (moves[j] === c) j++;
+    const n = j - i;
+    out.push(`${ARROW[c]}${n > 1 ? n : ''}`);
+    i = j;
+  }
+  return out.join(' ');
+};

@@ -1,12 +1,16 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
-import type { Dir, Level, Pos } from '../../shared/puzzle';
+import { DIRS, step, type Dir, type Level, type Pos } from '../../shared/puzzle';
 
 type BoardProps = {
   level: Level;
   /** Puck position; omit to show the start cell's puck (editor/preview). */
   puck?: Pos | undefined;
-  /** ms for the current slide animation. */
-  slideMs?: number;
+  /** ms for the current puck animation. */
+  animMs?: number;
+  /** Play mode: tap a cell in line with the puck to walk there. */
+  onCellClick?: (x: number, y: number) => void;
+  /** Increment to play a short "blocked" shake. */
+  bump?: number;
   solved?: boolean;
   onSwipe?: (dir: Dir) => void;
   onCellPointer?: (x: number, y: number, phase: 'down' | 'enter') => void;
@@ -26,7 +30,18 @@ const cellClass = (c: string) => {
   }
 };
 
-export const Board = ({ level, puck, slideMs = 0, solved, onSwipe, onCellPointer, trail, compact }: BoardProps) => {
+export const Board = ({
+  level,
+  puck,
+  animMs = 0,
+  solved,
+  onSwipe,
+  onCellPointer,
+  onCellClick,
+  bump = 0,
+  trail,
+  compact,
+}: BoardProps) => {
   const start = useRef<{ x: number; y: number } | null>(null);
   const startIdx = level.cells.indexOf('S');
   const goalIdx = level.cells.indexOf('G');
@@ -45,12 +60,27 @@ export const Board = ({ level, puck, slideMs = 0, solved, onSwipe, onCellPointer
     onSwipe(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U');
   };
 
+  // Cells reachable with one click: straight lines from the puck until a rock or edge.
+  const reach = new Set<number>();
+  if (onCellClick && p && !solved) {
+    for (const d of DIRS) {
+      let cur = p;
+      for (;;) {
+        const n = step(level, cur, d);
+        if (n.x === cur.x && n.y === cur.y) break;
+        reach.add(n.y * level.w + n.x);
+        cur = n;
+      }
+    }
+  }
+
   const trailSet = new Set((trail ?? []).map((t) => t.y * level.w + t.x));
   const gap = compact ? 'gap-px p-1' : 'gap-[3px] p-2';
 
   return (
     <div
-      className={`relative select-none touch-none rounded-xl bg-sky-300/60 ring-1 ring-sky-200/40 ${compact ? '' : 'shadow-xl shadow-sky-950/40'}`}
+      key={bump}
+      className={`${bump > 0 ? 'animate-[shake_.25s_ease-in-out]' : ''} relative select-none touch-none rounded-xl bg-sky-300/60 ring-1 ring-sky-200/40 ${compact ? '' : 'shadow-xl shadow-sky-950/40'}`}
       style={{ aspectRatio: `${level.w} / ${level.h}` }}
       onPointerDown={onDown}
       onPointerUp={onUp}
@@ -66,7 +96,8 @@ export const Board = ({ level, puck, slideMs = 0, solved, onSwipe, onCellPointer
           return (
             <div
               key={i}
-              className={`relative ${cellClass(c)} ${onCellPointer ? 'cursor-pointer hover:brightness-95' : ''}`}
+              className={`relative ${cellClass(c)} ${onCellPointer ? 'cursor-pointer hover:brightness-95' : ''} ${reach.has(i) ? 'cursor-pointer !bg-sky-50 hover:!bg-amber-100' : ''}`}
+              onClick={onCellClick ? () => onCellClick(x, y) : undefined}
               onPointerDown={onCellPointer ? (e) => (e.preventDefault(), onCellPointer(x, y, 'down')) : undefined}
               onPointerEnter={onCellPointer ? (e) => e.buttons === 1 && onCellPointer(x, y, 'enter') : undefined}
             >
@@ -75,7 +106,7 @@ export const Board = ({ level, puck, slideMs = 0, solved, onSwipe, onCellPointer
                   className={`absolute inset-[14%] rounded-full border-[3px] border-dashed ${solved ? 'border-emerald-500 bg-emerald-300/50' : 'border-orange-500/80 bg-orange-200/40'}`}
                 />
               )}
-              {trailSet.has(i) && i !== goalIdx && <div className="absolute inset-[38%] rounded-full bg-sky-400/50" />}
+              {trailSet.has(i) && i !== goalIdx && <div className="absolute inset-[40%] rounded-full bg-sky-400/40" />}
               {onCellPointer && i === startIdx && !puck && (
                 <div className="absolute inset-[12%] rounded-full border-2 border-dashed border-orange-500" />
               )}
@@ -96,7 +127,7 @@ export const Board = ({ level, puck, slideMs = 0, solved, onSwipe, onCellPointer
                 height: `${100 / level.h}%`,
                 left: `${(p.x * 100) / level.w}%`,
                 top: `${(p.y * 100) / level.h}%`,
-                transition: `left ${slideMs}ms cubic-bezier(.3,.7,.4,1), top ${slideMs}ms cubic-bezier(.3,.7,.4,1)`,
+                transition: `left ${animMs}ms ease-out, top ${animMs}ms ease-out`,
               }}
             >
               <div
